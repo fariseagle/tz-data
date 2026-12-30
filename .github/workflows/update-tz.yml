@@ -1,0 +1,53 @@
+# Publishes the zone-data folder to GitHub Pages (host 2). Runs every 6 hours, by hand, and when site_data/ changes.
+# Settings > Pages > Source must be "GitHub Actions"; the repository secret TZ_DATA_KEY holds the DATA private key (never the hosts key).
+name: Publish time-zone data
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["site_data/**"]
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install tzdata cryptography
+      - name: Build the rules (newest IANA release, else the tzdata package)
+        run: python tools/build_tz_data.py --out rules --iana-latest || python tools/build_tz_data.py --out rules
+      - name: Sign and assemble the folder
+        id: pub
+        env:
+          TZ_DATA_KEY: ${{ secrets.TZ_DATA_KEY }}
+          PAGES_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/
+        run: |
+          printf '%s\n' "$TZ_DATA_KEY" > data_private.pem
+          set +e
+          python tools/publish_data.py --rules rules/tz.json --data-dir site_data --out public --publisher github --data-key data_private.pem --previous "$PAGES_URL"
+          code=$?
+          rm -f data_private.pem
+          if [ $code -eq 3 ]; then echo "skip=1" >> "$GITHUB_OUTPUT"; echo "older tzdata than the published one: nothing deployed"; exit 0; fi
+          exit $code
+      - uses: actions/configure-pages@v6
+        if: steps.pub.outputs.skip != '1'
+      - uses: actions/upload-pages-artifact@v5
+        if: steps.pub.outputs.skip != '1'
+        with:
+          path: public
+      - id: deployment
+        uses: actions/deploy-pages@v5
+        if: steps.pub.outputs.skip != '1'
